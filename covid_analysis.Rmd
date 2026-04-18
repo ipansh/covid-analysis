@@ -1,0 +1,164 @@
+---
+title: "COVID in EU ANALYSIS FINAL PROJECT"
+output: html_document
+date: "2026-04-15"
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+This analysis focuses on the COVID cases and death rate in European Union (EU). I decided to focus on EU and specifically Germany and its neighbors since this is where I am based. EU also has a rich amount of open source healthcare data available, which would be useful for the modelling.
+
+```{r package import}
+library(tidyverse)
+library(lubridate)
+library(scales)
+library(WDI)
+```
+
+```{r urls for data import}
+url_base <- "https://raw.githubusercontent.com/CSSEGISandData/COVID-19/master/csse_covid_19_data/csse_covid_19_time_series/"
+urls <- str_c(url_base, c("time_series_covid19_confirmed_global.csv", "time_series_covid19_deaths_global.csv"))
+```
+
+
+These are vectors of country subsets that would be used throughout the analysis:
+
+```{r constants}
+eu_members <- c("Austria", "Belgium", "Bulgaria", "Croatia", "Cyprus", "Czechia", "Denmark", "Estonia", "Finland", "France", "Germany", "Greece", "Hungary", "Ireland", "Italy", "Latvia", "Lithuania", "Luxembourg", "Malta", "Netherlands", "Poland", "Portugal", "Romania", "Slovakia", "Slovenia", "Spain", "Sweden")
+eu_iso2 <- c("AT", "BE", "BG", "HR", "CY", "CZ", "DK", "EE", "FI", "FR", "DE", "GR", 
+             "HU", "IE", "IT", "LV", "LT", "LU", "MT", "NL", "PL", "PT", "RO", "SK", 
+             "SI", "ES", "SE")
+eu_neighbors <- c("Germany", "Denmark", "Poland", "Czechia", "Austria", "France", "Luxembourg", "Belgium", "Netherlands")
+```
+
+
+Here we are processing, cleaning data and joining two datasets to get a comprehensive view of cases and deaths in the period.
+
+```{r process and clean data}
+process_data <- function(url, col_name) {
+  read_csv(url) %>%
+    filter(`Country/Region` %in% eu_members) %>%
+    pivot_longer(
+      cols = -(1:4),
+      names_to = "date",
+      values_to = col_name
+      ) %>%
+    select(-Lat, -Long)
+}
+eu_cases <- process_data(urls[1], "cases")
+eu_deaths <- process_data(urls[2], "deaths")
+
+eu_data <- full_join(eu_cases, eu_deaths) %>%
+  rename(
+    Country_Region = `Country/Region`,
+    Province_State = `Province/State`
+    ) %>%
+  mutate(date = mdy(date))
+```
+
+### VISUALIZING DATA
+
+I would like to understand the monthly time series trend for COVID cases in EU and visualise it.
+
+```{r monthly trend cases}
+eu_monthly <- eu_data %>%
+  group_by(Country_Region, month = floor_date(date, "month")) %>%
+  summarize(total_cases = sum(cases, na.rm = T), total_deaths = sum(deaths, na.rm = T), .groups = "drop")
+
+monthly_plot <- eu_monthly %>%
+  group_by(month) %>%
+  summarize(total_cases = sum(total_cases)) %>%
+  ggplot(aes(month, total_cases)) +
+  geom_col(fill = "#003399") +
+  scale_y_continuous(labels = label_comma()) +
+  labs(title = "EU Monthly COVID-19 Cases", x = "Month", y = "Cases") +
+  theme_minimal()
+```
+
+Comment: this chart shows that the cases in EU increased sharply in the very beginning of pandemic, grew moderately in 2020-2021 and skyrocketed in 2022.
+
+
+```{r eu_plot, echo=FALSE}
+
+monthly_plot
+```
+
+
+```{r death rates}
+death_rates <- eu_monthly %>%
+  filter(Country_Region %in% eu_neighbors, year(month) == 2020, total_cases > 0) %>%
+  mutate(death_rate = total_deaths / total_cases) %>%
+  ggplot(aes(month, death_rate, color = Country_Region)) +
+  geom_line(linewidth = 1) +
+  geom_point() +
+  scale_y_continuous(labels = label_percent()) +
+  scale_x_date(date_labels = "%b", date_breaks = "1 month") +
+  labs(title = "2020 Death Rate: Germany & Neighbors", x = "2020", y = "Death Rate (%)") +
+  theme_minimal()
+```
+
+
+```{r death_rates_plot, echo=FALSE}
+
+death_rates
+```
+
+Comment: this chart shows how vastly death rates differed in various countries in and around Germany despite a rather similar socio-economic background that these countries share.
+
+### MODELLING
+
+In the modelling part of this project I would like to understand whether a significant healthcare investment prior to COVID had any impact on how the countries dealt with the pandemic, i.e. whether it made the death rate lower.
+
+First we preprocess the data to obtain the COVID death rate in EU for 2020.
+
+```{r death rates EU 2020}
+eu_death_rate_2020 <- eu_data %>%
+  filter(year(date) == 2020) %>%
+  group_by(country = Country_Region) %>%
+  summarize(
+    total_cases = max(cases, na.rm = TRUE),
+    total_deaths = max(deaths, na.rm = TRUE),
+    .groups = "drop") %>%
+  mutate(death_rate_2020 = (total_deaths / total_cases) * 100) %>%
+  mutate(country = recode(
+    country,
+    "Czechia" = "Czech Republic",
+    "Slovakia" = "Slovak Republic"
+    ))
+```
+
+
+We use World Bank package to fetch EU spending for healthcarere in 2020.
+
+```{r fetch health spending data}
+health_spending <- WDI(
+  country = eu_iso2,
+  indicator = "SH.XPD.CHEX.GD.ZS", 
+  start = 2019,
+  end = 2019
+  ) %>%
+  select(country, health_exp_gdp = SH.XPD.CHEX.GD.ZS)
+``` 
+
+
+```{r combine data sources}
+final_analysis <- inner_join(
+  eu_death_rate_2020,
+  health_spending,
+  by = "country"
+  ) %>%
+  select(country, death_rate_2020, health_exp_gdp) %>%
+  arrange(desc(death_rate_2020))
+
+print(final_analysis)
+```
+
+```{r modeeling}
+model <- lm(death_rate_2020 ~ health_exp_gdp, data = final_analysis)
+
+summary(model)
+```
+
+CONCLUSION: All model summary metrics lead me to the conclusion that there was no relationship between how much the given country was spending on healthcare and the death rate from COVID throughout the year 2020.
